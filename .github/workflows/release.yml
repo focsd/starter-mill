@@ -1,0 +1,56 @@
+# Publishes to PyPI. Push a tag like v0.1.0: `check` runs the tests and verifies the tag matches pyproject.toml.
+# `pypi` runs only when the repository variable PUBLISH_PYPI is "true". PyPI trusts this repository, this workflow
+# file and the environment `pypi`, so no token is stored. A version can be uploaded only once.
+name: release
+on:
+  push:
+    tags: ["v*"]
+permissions:
+  contents: read
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+      - name: Tag must match the version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"/\1/p' pyproject.toml)
+          [ "$GITHUB_REF_NAME" = "v$version" ] || { echo "Tag $GITHUB_REF_NAME does not match version $version"; exit 1; }
+      - run: node --test tests/*.test.mjs
+      - name: Build and smoke-test both distributions
+        run: |
+          python -m pip install build twine
+          python -m build
+          python -m twine check --strict dist/*
+          for archive in dist/*; do
+            venv=$(mktemp -d)
+            python -m venv "$venv"
+            "$venv/bin/pip" install "$archive"
+            "$venv/bin/starter-mill" install --yes --home "$venv/home"
+            "$venv/bin/starter-mill" doctor --home "$venv/home"
+          done
+      - uses: actions/upload-artifact@v4
+        with:
+          name: distributions
+          path: dist/
+          if-no-files-found: error
+  pypi:
+    needs: check
+    if: ${{ vars.PUBLISH_PYPI == 'true' }}
+    runs-on: ubuntu-latest
+    environment: pypi
+    permissions:
+      id-token: write
+    steps:
+      # Uploads exactly the files the check job tested.
+      - uses: actions/download-artifact@v4
+        with:
+          name: distributions
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
